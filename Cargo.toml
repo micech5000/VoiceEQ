@@ -1,12 +1,13 @@
 [package]
 name = "VoiceEQ"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Windows voice effects and MP3 soundboard for a virtual microphone"
 repository = "https://github.com/micech5000/VoiceEQ"
 publish = false
 
 [dependencies]
+tempfile = "3.27"
 serde = { version = "1", features = ["derive"] }
 symphonia = { version = "0.5.5", default-features = false, features = ["mp3"] }
 rubato = "0.16"

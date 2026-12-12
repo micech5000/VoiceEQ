@@ -18,10 +18,24 @@ impl Default for Controls {
         Self {
             effect: true,
             drive: 0.85,
-            voice: 0.8,
-            sound: 0.6,
+            voice: 1.6,
+            sound: 1.25,
         }
     }
+}
+
+pub const MAX_GAIN: f32 = 10_000_000.0; // +140 dB of digital gain
+
+// Keep low signals linear. Saturate each source separately before summing so
+// a heavily boosted microphone cannot force the MP3 channel into silence.
+fn boost(sample: f32, gain: f32) -> f32 {
+    let amplified = sample * gain.clamp(0.0, MAX_GAIN);
+    let excess = amplified.abs() - 0.60;
+    if excess <= 0.0 {
+        return amplified;
+    }
+    let room = CEILING - 0.60;
+    (0.60 + room * (excess / room).tanh()).copysign(amplified)
 }
 
 // Transposed direct form II. Coefficients are normalized to a0 = 1.
@@ -100,7 +114,7 @@ impl Mixer {
     }
 
     pub fn set(&mut self, controls: Controls) {
-        self.drive_target = 10.0_f32.powf(controls.drive * 1.65);
+        self.drive_target = 10.0_f32.powf(controls.drive * 2.0);
         self.target = controls;
     }
 
@@ -124,7 +138,7 @@ impl Mixer {
         self.envelope += speed * (saturated.abs() - self.envelope);
         let compressed = saturated / (1.0 + 1.15 * (self.envelope - 0.35).max(0.0));
         let voice = mic + self.wet * (compressed - mic);
-        let combined = voice * self.voice + mp3 * self.sound;
+        let combined = boost(voice, self.voice) + boost(mp3, self.sound);
 
         // Instant peak attenuation with a slower, ~80 ms recovery.
         self.gain =
@@ -139,13 +153,33 @@ mod tests {
 
     #[test]
     fn effect_only_changes_voice() {
-        let mut mixer = Mixer::new(Controls::default());
+        let mut mixer = Mixer::new(Controls {
+            sound: 0.6,
+            ..Default::default()
+        });
         assert_eq!(mixer.mix(0.0, 0.5), 0.3);
         let mut dry = Mixer::new(Controls {
             effect: false,
+            voice: 0.8,
+            sound: 0.6,
             ..Default::default()
         });
         assert!((dry.mix(0.25, 0.5) - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn both_sources_reach_140_db_with_independent_saturation() {
+        for (mic, sound) in [(1e-8, 0.0), (0.0, 1e-8)] {
+            let mut mixer = Mixer::new(Controls {
+                effect: false,
+                voice: MAX_GAIN,
+                sound: MAX_GAIN,
+                ..Default::default()
+            });
+            assert!((mixer.mix(mic, sound) - 0.1).abs() < 1e-5);
+            assert!(mixer.mix(1.0, 1.0).abs() <= CEILING);
+        }
+        assert_eq!(boost(1.0, 0.0), 0.0);
     }
 
     #[test]

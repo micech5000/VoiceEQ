@@ -1,5 +1,6 @@
 use crate::audio::{self, Command, Devices, Event, Session};
 use crate::dsp::Controls;
+use crate::library;
 use crate::mp3::Playback;
 use eframe::egui::{self, *};
 use serde::{Deserialize, Serialize};
@@ -25,6 +26,7 @@ struct Settings {
 }
 
 pub struct VoiceApp {
+    library: PathBuf,
     settings: Settings,
     devices: Devices,
     session: Option<Session>,
@@ -49,7 +51,14 @@ impl VoiceApp {
             .storage
             .and_then(|s| eframe::get_value(s, "settings"))
             .unwrap_or_default();
+        let library = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .or_else(|| eframe::storage_dir("VoiceEQ"))
+            .unwrap_or_default()
+            .join("VoiceEQ")
+            .join("Sounds");
         let mut app = Self {
+            library,
             settings,
             devices: Devices::default(),
             session: None,
@@ -60,6 +69,9 @@ impl VoiceApp {
             error: None,
         };
         app.refresh();
+        if let Err(err) = library::restore(&app.library, &mut app.settings.files) {
+            app.error = Some(format!("Библиотека MP3: {err}"));
+        }
         app
     }
 
@@ -123,15 +135,13 @@ impl VoiceApp {
 
     fn import(&mut self, files: Vec<PathBuf>) {
         for path in files {
-            if path
-                .extension()
-                .is_some_and(|s| s.eq_ignore_ascii_case("mp3"))
-            {
-                if !self.settings.files.contains(&path) {
-                    self.settings.files.push(path);
+            match library::import(&self.library, &path) {
+                Ok(copy) => {
+                    if !self.settings.files.contains(&copy) {
+                        self.settings.files.push(copy);
+                    }
                 }
-            } else {
-                self.error = Some("Выберите файлы в формате MP3".into());
+                Err(error) => self.error = Some(format!("{} — {error}", path.display())),
             }
         }
     }
@@ -289,7 +299,7 @@ impl VoiceApp {
         slider(
             ui,
             rect(x, panel.bottom() - 77., w, 50.),
-            "Громкость голоса",
+            "Усиление голоса",
             &mut controls.voice,
         );
         if old != *controls {
@@ -435,7 +445,10 @@ impl VoiceApp {
                 if self.playing.as_ref() == Some(&path) {
                     self.stop_sound();
                 }
-                self.settings.files.retain(|p| p != &path);
+                match library::hide(&self.library, &path) {
+                    Ok(()) => self.settings.files.retain(|p| p != &path),
+                    Err(error) => self.error = Some(format!("Ошибка библиотеки: {error}")),
+                }
             }
         }
         let baseline = panel.bottom() - 109.;
@@ -465,7 +478,7 @@ impl VoiceApp {
         slider(
             ui,
             rect(x, panel.bottom() - 77., w, 50.),
-            "Громкость MP3",
+            "Усиление MP3",
             &mut self.settings.controls.sound,
         );
         if old != self.settings.controls.sound {
@@ -619,18 +632,52 @@ fn slider(ui: &mut Ui, area: Rect, name: &str, value: &mut f32) {
         .on_hover_cursor(CursorIcon::ResizeHorizontal);
     let x_range = hit.shrink(7.).x_range();
     if let Some(pos) = response.interact_pointer_pos() {
-        *value = remap_clamp(pos.x, x_range, 0.0..=1.0);
+        let t = remap_clamp(pos.x, x_range, 0.0..=1.0);
+        let db = if t <= 0.8 {
+            t * 75.0 - 36.0
+        } else {
+            24.0 + (t - 0.8) * 580.0
+        };
+        *value = if t < 0.01 {
+            0.0
+        } else {
+            10.0_f32.powf(db.round() / 20.0)
+        };
     }
+    if response.double_clicked() {
+        *value = 1.0;
+    }
+    let response = response.on_hover_text(
+        "Двойной щелчок — 0 дБ. Край слева — выкл. Сильное усиление добавляет шум и искажения.",
+    );
+    let db = 20.0 * value.max(1e-7).log10();
+    let t = if db <= 24.0 {
+        (db + 36.0) / 75.0
+    } else {
+        0.8 + (db - 24.0) / 580.0
+    };
+    let readout = if *value == 0.0 {
+        "Выкл.".to_owned()
+    } else {
+        format!("{db:+.0} дБ")
+    };
     let p = ui.painter();
+    let unity = lerp(x_range, 0.48);
+    p.vline(
+        unity,
+        hit.center().y - 7.0..=hit.center().y + 7.0,
+        Stroke::new(1.0f32, MUTED),
+    );
+
     label(p, area.left_top() + vec2(0., 10.), name, 15., WHITE, false);
     p.text(
         area.right_top() + vec2(0., 10.),
         Align2::RIGHT_CENTER,
-        format!("{:.0}%", *value * 100.),
+        readout,
         bold(15.),
         MUTED,
     );
-    let thumb = pos2(lerp(x_range, *value), hit.center().y);
+    let thumb = pos2(lerp(x_range, t.clamp(0.0, 1.0)), hit.center().y);
     p.rect_filled(rect(area.left(), thumb.y - 2.5, area.width(), 5.), 3., LINE);
     p.rect_filled(
         rect(area.left(), thumb.y - 2.5, thumb.x - area.left(), 5.),

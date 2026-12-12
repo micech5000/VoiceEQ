@@ -5,6 +5,8 @@ mod audio;
 #[cfg(any(windows, test))]
 mod dsp;
 #[cfg(any(windows, test))]
+mod library;
+#[cfg(any(windows, test))]
 mod mp3;
 #[cfg(windows)]
 mod ui;
